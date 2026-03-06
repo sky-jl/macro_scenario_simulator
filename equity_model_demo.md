@@ -259,13 +259,14 @@ Create named ranges (Formulas → Define Name) for each cell so all other sheets
 | B8 | `div_growth` | 4.0% | Annual dividend growth rate (baseline). Dividends grow at this rate regardless of economic conditions — the deterministic component of `g` in the DDM. |
 | B9 | `div_gap_sens` | 0.30 | How much the output gap shifts expected growth `g`. A −3% output gap reduces expected dividend growth by 0.30×3% = 0.9pp, widening `k−g` and lowering equity. |
 | B10 | `eq_0` | 5200 | Initial equity index level (S&P 500 starting value). Used to anchor the dividend level: D₀ = eq_0 × (k−g) at t=0. |
-| B11 | `sigma_gap` | 2.0% | Quarterly shock volatility for the GDP output gap. One standard deviation move per quarter. Annualizes to ~4% (×√4). |
+| B11 | `sigma_gap` | 0.8% | Quarterly shock volatility for the GDP output gap. **Keep this small in the simplified 2-variable model.** σ=2% gives steady-state gap vol of 3.3% (too wide); σ=0.8% gives ~1.3% steady-state vol, producing reasonable ±10–20% equity bands at Y5. Formula: σ_ss = σ / √(1 − gap_persist²). |
 | B12 | `sigma_erp` | 0.30% | Quarterly shock volatility for the ERP deviation. 30bps per quarter; small individually but accumulates via AR(1) persistence. |
 | B13 | `corr_gap_erp` | -0.45 | Correlation between GDP gap shocks and ERP shocks. Negative: recessions (negative gap shock) tend to spike ERP simultaneously, amplifying the equity drawdown. |
 | B14 | `gap_persist` | 0.80 | AR(1) persistence of the output gap deviation. How much of last quarter's gap survives into this quarter. At 0.80, shocks take ~3 years to fully fade. |
-| B15 | `erp_persist` | 0.88 | AR(1) persistence of the ERP deviation. Higher than gap — ERP is stickier (investor sentiment and risk appetite change slowly). Half-life ≈ 5-6 quarters. |
-| B16 | `growth_beta_erp` | -0.35 | Contemporaneous effect of GDP growth on ERP. Negative: when the economy grows (gap rises), ERP compresses, boosting equity. When GDP contracts, ERP spikes. |
-| B17 | `N_sims` | 500 | Number of Monte Carlo simulations to run in the Data Table. 500 is fast; increase to 1000+ for smoother percentile estimates. |
+| B15 | `erp_persist_up` | 0.92 | ERP persistence when erp_dev **> 0** (ERP elevated above baseline — bad/stress state). High value means ERP stays elevated for many quarters after a spike. Half-life ≈ 8-9 quarters. Use to control how long a recession drawdown persists. |
+| B16 | `erp_persist_dn` | 0.80 | ERP persistence when erp_dev **< 0** (ERP compressed below baseline — euphoric/upside state). Lower value means ERP snaps back toward baseline faster. Half-life ≈ 3 quarters. Creates an asymmetric distribution: downturns linger, recoveries are quicker. |
+| B17 | `growth_beta_erp` | -0.35 | Contemporaneous effect of GDP growth on ERP. Negative: when the economy grows (gap rises), ERP compresses, boosting equity. When GDP contracts, ERP spikes. |
+| B18 | `N_sims` | 500 | Number of Monte Carlo simulations to run in the Data Table. 500 is fast; increase to 1000+ for smoother percentile estimates. |
 
 The Cholesky factor for (gap, ERP) correlation is pre-computed:
 
@@ -275,16 +276,28 @@ The Cholesky factor for (gap, ERP) correlation is pre-computed:
 | B21 | `chol_21` | `=corr_gap_erp` | L[2,1] = ρ |
 | B22 | `chol_22` | `=SQRT(1-corr_gap_erp^2)` | L[2,2] = √(1−ρ²) |
 
+Long-run equilibrium reference (for sanity check — does not feed the model):
+
+| Cell | Name | Formula | Note |
+|------|------|---------|------|
+| B25 | `k_minus_g_0` | `=rate_0+ERP_0-div_growth` | Discount spread at t=0 |
+| B26 | `k_minus_g_lr` | `=rate_lr+ERP_lr-div_growth` | Long-run discount spread |
+| B27 | `eq_lr_Y5` | `=eq_0*(B25/B26)*(1+div_growth)^5` | Long-run equilibrium equity at Y5 — the deterministic baseline target. Compare against your 50th percentile to confirm model is calibrated correctly. |
+
+> **Calibration check:** If `k_minus_g_lr > k_minus_g_0` (ERP or rates rising long-run), equity has a valuation headwind; dividend compounding must overcome it. If `eq_lr_Y5` is below `eq_0`, your long-run assumptions imply equity should be flat or declining in real terms — reconsider whether ERP_lr or rate_lr are set correctly.
+>
+> **Watch out for ERP_lr > ERP_0:** Having `ERP_lr > ERP_0` means ERP starts compressed and drifts UP — an unusual assumption (normally ERP starts elevated and normalizes lower). This creates a persistent valuation drag on equity. Make sure this reflects your actual view (e.g., current environment has unusually low ERP that will normalize higher).
+
 ---
 
 ### Sheet 2: SinglePath
 
 This sheet simulates **one stochastic path** (Q0 through Q20). Every F9 draws a fresh set of random numbers and produces a new path. Rows = quarters, columns = variables.
 
-**Row 1: Headers** (A1:N1)
+**Row 1: Headers** (A1:P1)
 
 ```
-Quarter | z1 | z2 | eps_gap | eps_erp | gap_dev | erp_dev | ERP_bl | Rate_bl | ERP_level | g_expected | k_minus_g | Div_level | Equity
+Quarter | z1 | z2 | eps_gap | eps_erp | gap_dev | erp_dev | ERP_bl | Rate_bl | ERP_level | g_expected | k_minus_g | Div_level | Equity | k_minus_g_bl | Equity_bl
 ```
 
 **Row 2 (Q0 — initial conditions, no shocks):**
@@ -303,8 +316,10 @@ Quarter | z1 | z2 | eps_gap | eps_erp | gap_dev | erp_dev | ERP_bl | Rate_bl | E
 | J2 | ERP_level | `=H2+G2` |
 | K2 | g_expected | `=div_growth+div_gap_sens*F2` |
 | L2 | k_minus_g | `=MAX(I2+J2-K2, 1%)` |
-| M2 | Div_level | `=eq_0*L2*(1+(1+div_growth)^0.25-1)^A2` |
+| M2 | Div_level | `=eq_0*MAX(I2+H2-div_growth,2%)` — this is D₀, the initial dividend level. Do **not** copy this formula down. |
 | N2 | Equity | `=eq_0` |
+| O2 | k_minus_g_bl | `=MAX(I2+H2-div_growth, 2%)` |
+| P2 | Equity_bl | `=eq_0` |
 
 **Rows 3–22 (Q1 through Q20) — copy row 3 down:**
 
@@ -315,22 +330,64 @@ Quarter | z1 | z2 | eps_gap | eps_erp | gap_dev | erp_dev | ERP_bl | Rate_bl | E
 | C3 | z2 | `=NORM.S.INV(RAND())` |
 | D3 | eps_gap | `=sigma_gap*B3` |
 | E3 | eps_erp | `=sigma_erp*(chol_21*B3 + chol_22*C3)` |
-| F3 | gap_dev | `=gap_persist*F2 + D3 + growth_beta_erp*(F3-F2)` ... see note |
-| G3 | erp_dev | `=MEDIAN(-4%, erp_persist*G2 + E3 + growth_beta_erp*(F3-F2), 6%)` |
+| F3 | gap_dev | `=MEDIAN(-15%, gap_persist*F2 + D3, 15%)` |
+| G3 | erp_dev | `=MEDIAN(-1.5%, IF(G2>=0, erp_persist_up, erp_persist_dn)*G2 + E3 + growth_beta_erp*(F3-F2), 4%)` |
 | H3 | ERP_bl | `=ERP_lr+(ERP_0-ERP_lr)*EXP(-ERP_speed*A3)` |
 | I3 | Rate_bl | `=rate_lr+(rate_0-rate_lr)*EXP(-rate_speed*A3)` |
 | J3 | ERP_level | `=H3+G3` |
 | K3 | g_expected | `=div_growth+div_gap_sens*F3` |
-| L3 | k_minus_g | `=MAX(I3+J3-K3, 1%)` |
-| M3 | Div_level | `=eq_0*MAX(I2+H2-div_growth,1%)*(1+(1+div_growth)^0.25-1)^A3` |
-| N3 | Equity | `=M3/L3` |
+| L3 | k_minus_g | `=MAX(I3+J3-K3, 2%)` |
+| M3 | Div_level | `=$M$2*(1+(1+div_growth)^0.25-1)^A3` |
+| N3 | Equity | `=MIN(O3*(P3/L3), P3*1.35)` |
+| O3 | k_minus_g_bl | `=MAX(I3+H3-div_growth, 2%)` |
+| P3 | Equity_bl | `=$M$2/O3` |
 
-> **Note on gap_dev (col F):** The GDP growth channel in ERP (`growth_beta_erp × Δgap`) creates a circular reference because `gap_dev[t]` appears in both the gap and ERP equations simultaneously. In Excel, break it by computing gap first without the ERP feedback, then ERP:
+> **Why cols O and P (baseline anchor)?** Writing `N3 = M3/L3` mixes the growing dividend trend (M3) with the stochastic discount rate (L3) — the fan chart looks like noise around a flat level. Instead, express equity as `Equity_bl × (k_minus_g_bl / k_minus_g_stochastic)`. Col P is the deterministic growing baseline; col N is that baseline multiplied by a stochastic ratio that oscillates around 1. This makes the upward trend clearly visible in the fan chart with bands centered on P.
 >
-> - F3 (gap_dev): `=gap_persist*F2 + D3`  ← pure AR(1), no ERP feedback needed here
-> - G3 (erp_dev): `=MEDIAN(-4%, erp_persist*G2 + E3 + growth_beta_erp*(F3-F2), 6%)`
+> **Why `MIN(..., P3*1.35)` cap on equity?** Without an upside cap, when k_minus_g drops close to 2%, the equity ratio (k_minus_g_bl / k_minus_g) can reach 2.4× or higher, causing 90th and 95th percentiles to cluster at the same ceiling (probability mass spike at the cap). Capping equity at 1.35× the baseline keeps the upper tail spread out naturally. Adjust 1.35 to control the max upside: 1.25 = tight (+25%), 1.50 = generous (+50%).
 >
-> `MEDIAN(-4%, value, 6%)` clips the ERP deviation to the [−4%, +6%] range (same as the Python `np.clip`).
+> **Why asymmetric erp_persist?** Using `IF(G2>=0, erp_persist_up, erp_persist_dn)` in G3 means: when ERP is elevated (stress state), it decays slowly (`erp_persist_up = 0.92`); when ERP is compressed (good state), it snaps back quickly (`erp_persist_dn = 0.80`). This produces a **left-skewed equity distribution** — downturns are prolonged, recoveries happen faster — which better reflects observed market behaviour (fear lingers, optimism fades).
+>
+> **Why clips of −1.5% to +4% on erp_dev (not −4% to +6%)?** The wider −4% clip allowed ERP_level to fall to near 0%, causing k_minus_g to approach the 2% floor on positive paths — creating a hard ceiling on equity and bunching the 90th/95th percentiles. Tightening to −1.5% keeps ERP_level at least (baseline − 1.5%), preventing k_minus_g from collapsing on the upside. The +4% cap (instead of +6%) limits the maximum ERP spike; if you want deeper downside, widen this back.
+>
+> **Why `MEDIAN(-15%, ..., 15%)` on gap_dev?** Without clipping, gap_dev can reach ±10% in a bad quarter sequence, then `div_gap_sens × gap_dev` shifts k_minus_g by ±3%, producing nonsensical equity swings of 50–100% in one quarter. The ±15% clip is loose enough to allow severe recessions while preventing mathematical blow-ups.
+>
+> **Why floor at 2% on k_minus_g?** Prevents equity from going to infinity in extreme draws. With the equity ratio cap at 1.35×, the floor is rarely binding — it's a safety net, not the primary upside constraint.
+
+> **What should jump on F9 vs what should stay stable:**
+>
+> | Column | Jumps on F9? | Why |
+> |--------|-------------|-----|
+> | A (Quarter) | No | Just row numbers |
+> | B, C (z1, z2) | Yes | `RAND()` redraws every recalculate |
+> | D, E (eps_gap, eps_erp) | Yes | Scaled from z1/z2 |
+> | F, G (gap_dev, erp_dev) | Yes | AR(1) built on shocks |
+> | H, I (ERP_bl, Rate_bl) | **No** | Pure exponential formula, no RAND() — these are the deterministic baseline |
+> | J (ERP_level) | Yes | = H + G; G is stochastic |
+> | K, L (g_expected, k_minus_g) | Yes | Depend on F and J |
+> | M (Div_level) | **No** | `=$M$2*(1+div_qtr_g)^t` — grows deterministically from the fixed D₀ |
+> | N (Equity) | Yes | = O × (P/L); stochastic ratio times baseline |
+> | O (k_minus_g_bl) | **No** | Deterministic — depends only on H and I (both deterministic) |
+> | P (Equity_bl) | **No** | Deterministic — `=$M$2/O`; the growing equity baseline |
+>
+> If H, I, M, O, or P are jumping, there is a formula error. Check that they contain no `RAND()`, that M uses `$M$2` (absolute), and that O and P reference only H and I columns.
+
+> **Note on gap_dev (col F) and erp_dev (col G):**
+>
+> The Python model applies `growth_beta_erp` in two sequential steps:
+> 1. Update `gap_dev` via pure AR(1): `gap_dev[t] = 0.80 × gap_dev[t-1] + eps_gap`
+> 2. Then compute how much gap changed this quarter (`Δgap = gap_dev[t] − gap_dev[t-1]`) and apply it to ERP: `erp_dev[t] += growth_beta_erp × Δgap`
+>
+> In Excel this maps naturally to two separate columns — F then G — because Excel evaluates left to right:
+>
+> - **F3 (gap_dev):** `=gap_persist*F2 + D3`
+>   Gap evolves as a pure AR(1). `growth_beta_erp` does **not** appear here at all — the GDP growth channel only flows into ERP, not back into gap.
+>
+> - **G3 (erp_dev):** `=MEDIAN(-1.5%, IF(G2>=0, erp_persist_up, erp_persist_dn)*G2 + E3 + growth_beta_erp*(F3-F2), 4%)`
+>   `(F3-F2)` is `Δgap` — the change in gap this quarter. Since F3 is already computed when Excel reaches G3, there is no circular reference.
+>   The `IF(G2>=0, ...)` switches persistence depending on whether last quarter's erp_dev was positive (stress) or negative (euphoric). `MEDIAN(-1.5%, …, 4%)` clips the ERP deviation: max +4pp above baseline (severe stress) and max −1.5pp below baseline (mild euphoria).
+>
+> **The circular reference trap to avoid:** If you mistakenly wrote `=gap_persist*F2 + D3 + growth_beta_erp*(F3-F2)` in cell F3, Excel would flag a circular reference because F3 appears inside its own formula. The fix is that `growth_beta_erp` belongs only in G3, not F3.
 
 **Anchor cells for the MonteCarlo sheet** — add these below the path table (e.g., row 25):
 
@@ -359,31 +416,37 @@ This sheet uses Excel's **Data Table** to run 500 simulations and collect equity
 | E | ERP_Y1 |
 | F | Gap_Y1 |
 
-**Step 2 — Link row 1 output formulas (row 1, cols B–F)**
+**Step 2 — Set up the trigger cell and link row 1 output formulas**
 
-In B1: `=SinglePath!out_Y1`
-In C1: `=SinglePath!out_Y2`
-In D1: `=SinglePath!out_Y5`
-In E1: `=SinglePath!out_ERP_Y1`
-In F1: `=SinglePath!out_gap_Y1`
+First, pick an empty cell to use as the trigger — **H1** works. Leave it blank (value = 0). Its only job is to give the Data Table something to vary.
 
-These just reference the anchor cells in SinglePath.
+Now enter the output formulas in row 1, cols B–F. **B1 must include `+0*$H$1`** to link H1 into the calculation chain — this is what makes Excel accept H1 as a valid input cell:
 
-**Step 3 — Fill column A with row numbers (optional label)**
+| Cell | Formula |
+|------|---------|
+| B1 | `=SinglePath!out_Y1 + 0*$H$1` |
+| C1 | `=SinglePath!out_Y2` |
+| D1 | `=SinglePath!out_Y5` |
+| E1 | `=SinglePath!out_ERP_Y1` |
+| F1 | `=SinglePath!out_gap_Y1` |
+
+> Why `+0*$H$1`? Excel's Data Table requires the column input cell to appear somewhere in the formula chain feeding the output cells. Without this, Excel has no path from H1 to the outputs and raises "input cell reference is not valid". Adding `+0*$H$1` creates that path without changing any numbers.
+
+**Step 3 — Fill column A with row numbers (optional)**
 
 A2: `1`, A3: `2`, ..., A501: `500`  (or just leave blank)
 
 **Step 4 — Run the Data Table**
 
-1. Select the range **A1:F501** (headers + 500 result rows)
+1. Select the range **A1:F501** (header row + 500 result rows)
 2. Data → What-If Analysis → Data Table
 3. **Row input cell**: leave blank
-4. **Column input cell**: pick any empty cell on this sheet (e.g., H1) — this is the "trigger" cell that forces recalculation
+4. **Column input cell**: `$H$1` (the trigger cell)
 5. Click OK
 
-Excel will run 500 iterations, each drawing new random numbers from SinglePath, filling rows 2–501.
+Excel will run 500 iterations. Each iteration feeds a value from column A into H1, which forces the entire SinglePath sheet to recalculate with new `RAND()` draws, and captures the outputs into that row.
 
-> **Important:** After the Data Table runs, results are static (frozen arrays). To re-run with new random draws, delete the contents of B2:F501 and redo the Data Table. To keep results, copy → Paste Special → Values.
+> **Important:** After the Data Table runs, results are static (frozen arrays). To re-run with new random draws, delete B2:F501 and redo the Data Table. To permanently freeze results, copy B2:F501 → Paste Special → Values.
 
 ---
 
@@ -431,11 +494,13 @@ Compute scenario percentiles and deviations from the Data Table output.
 |---------|-------------------|--------------|
 | Variables | 2 (gap + ERP) | 6 per country (full VAR) |
 | Paths | 500 | 10,000 |
-| Shock dampening after Y1 | Not included | Yes (IFRS 9 taper) |
+| Shock dampening (path convergence) | Optional (taper D/E cols by `MAX(1-t/20, 0.1)`) | Yes (IFRS 9 taper after Y1) |
+| Asymmetric ERP persistence | Yes (`erp_persist_up` / `erp_persist_dn`) | No (single A[5,5] coefficient) |
+| Equity upside cap | Yes (`MIN(..., P3*1.35)`) | No (hard clip only) |
 | Permanent gap | Not included | Yes (asymmetric) |
 | Oil price | Not included | Shared global AR(1) |
 | Cross-country correlation | Not included | Gaussian copula (ρ=0.65) |
-| ERP clips | ±4%/+6% via MEDIAN() | Same |
+| ERP clips | −1.5% / +4% via MEDIAN() | −4% / +6% |
 | DDM equity | Yes (same formula) | Yes |
 | Recalculate | F9 | Re-run script |
 
@@ -491,3 +556,83 @@ Approximate equity drawdown from baseline under different stress combinations (S
 | −5% | +4.5% | ~12.1% | −56% |
 
 Notes: assumes rate stays flat at 4.3%, div_growth = 4.0%, baseline k−g ≈ 5.3%. Actual simulation results will differ slightly due to dividend growth path and rate movements.
+
+---
+
+## 9. How This Model Helps — Use Cases, Pros & Cons
+
+### What problem it solves
+
+Traditional equity scenario models use a **fixed beta**: "a 1% GDP shock → X% equity move." That works for small shocks but badly underestimates tail events. In a severe recession:
+- ERP spikes (investor fear)
+- Growth expectations collapse
+- These happen simultaneously and compound each other
+
+The DDM model captures all three channels as a **non-linear spread**: `k − g = rate + ERP − g_expected`. A 2× widening of this spread halves equity prices — which a linear beta model would never produce.
+
+---
+
+### Use cases
+
+| Use case | How the model helps |
+|----------|---------------------|
+| **IFRS 9 / ECL stress scenarios** | Provides equity path under base/downside/upside macro scenarios consistent with the GDP and rate paths. Avoids ad-hoc equity assumptions disconnected from macro. |
+| **Portfolio stress testing** | Fan chart quantifies P10/P50/P90 equity outcomes. Asymmetric persistence (erp_persist_up > erp_persist_dn) produces realistic left-skewed distributions for VaR/CVaR. |
+| **Strategic asset allocation** | Long-run `eq_lr_Y5` shows where equity gravitates given your ERP and rate assumptions. Dividend growth vs. valuation drag trade-off is explicit. |
+| **Client / management reporting** | Fan chart with baseline trend + uncertainty bands is easier to communicate than a point forecast. "In the downside scenario, equity falls ~35% by Y1, recovering to ~20% below baseline by Y5." |
+| **Sensitivity / scenario comparison** | Quickly swap ERP_0, rate_lr, div_growth to answer: "what if ERP normalizes to 6%?" or "what if rates stay at 4.5%?" — no re-coding needed. |
+| **Excel audit trail** | Simplified 2-variable Excel model lets a non-quant colleague inspect and verify the logic formula by formula before signing off on the Python output. |
+
+---
+
+### Pros
+
+**1. Economically coherent**
+Every equity move traces back to something observable: ERP, dividend growth, 10Y rate, output gap. No black-box residuals.
+
+**2. Non-linear amplification in tail events**
+In a severe recession, a −3% output gap + +2.5% ERP spike pushes k−g from 5.3% to 8.8% — equity falls ~40%. A linear beta model with the same GDP shock might only produce −15%. The DDM better matches historical crash magnitudes (2008: −50%, COVID: −34% peak-to-trough).
+
+**3. Consistent macro–equity link**
+The same GDP path that drives loan losses in an IFRS 9 model also drives equity — no disconnect between your macro and market scenarios.
+
+**4. Transparent asymmetry controls**
+`erp_persist_up` vs `erp_persist_dn` let you deliberately build in "downturns linger, recoveries come faster" without a complex non-linear model. Each slider has an economic story.
+
+**5. Excel-verifiable**
+The 2-variable simplified model replicates the core mechanics in a spreadsheet. Useful for governance, audit, and explaining results to non-quants.
+
+---
+
+### Cons / Limitations
+
+**1. Highly sensitive near the k−g floor**
+`Equity = D / (k−g)` is a convex function. When k−g is small (say 3%), a 1pp ERP spike drops equity by 33%. When k−g is large (say 8%), the same spike drops equity by only 12.5%. This non-linearity means **parameter choices near the floor have outsized impact** — calibrate ERP_0 and rate_0 carefully.
+
+**2. No dividend cuts in recessions**
+Dividends grow deterministically. In a real recession, companies cut dividends — this model understates the downside slightly through this channel. Can be partially addressed by making `div_growth` state-dependent, but adds complexity.
+
+**3. Single aggregate index**
+No sector decomposition (growth vs value, defensives vs cyclicals). A tech-heavy portfolio would behave differently from this aggregate model.
+
+**4. Mean-reverting by construction**
+ERP and output gap both mean-revert to baseline. The model cannot generate **permanent ERP re-ratings** (e.g., a structural shift from 5% to 7% ERP over a decade) without changing ERP_lr. Good for cyclical scenarios, less suited for secular regime change.
+
+**5. Jensen's inequality bias**
+Because `E[1/(k−g)] > 1/E[k−g]`, the stochastic median equity path sits *below* the deterministic baseline. This is mathematically correct but can mislead if readers expect the 50th percentile to match the baseline projection. Always compare against `Equity_bl` (col P), not just the 50th percentile number.
+
+**6. 2-variable Excel is a simplification**
+The Python model has 6 VAR state variables per country (unemployment, rates, oil, FX all affect ERP and equity). The Excel model ignores these cross-effects. It is useful for intuition and audit but should not replace the full Python output for official scenarios.
+
+---
+
+### When to use which version
+
+| Question | Use |
+|----------|-----|
+| Official base/downside/upside for IFRS 9 | Python full model |
+| Quick sensitivity: "what if ERP rises 1%?" | Excel Sheet 2 (single path, F9) |
+| Distribution / percentiles for a presentation | Excel Monte Carlo (Sheet 3–4) |
+| Cross-country consistency check | Python only (shared oil, GDP copula) |
+| Explaining the model to a non-quant | Excel walkthrough (Section 6) |
+| Debugging why a number changed | Excel — inspect col-by-col |
